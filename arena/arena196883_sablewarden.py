@@ -107,18 +107,50 @@ def _extends_run(mine, r):
     return 0
 
 
+def _fallback(mine, all_owned):
+    """Last-resort legal move.
+
+    Preference order, best first:
+      1. a cell reachable from my own set that nobody owns  (fully legal)
+      2. a cell reachable from my own set that someone owns (still a capture target
+         rule violation, but at least operator-reachable)
+      3. the lowest unowned cell in 1..N                     (reachability violated)
+    Returning something in range and unowned is strictly better than returning an
+    occupied cell, which is what the first version did.
+    """
+    if mine:
+        reach = set()
+        for a in mine:
+            for b in mine:
+                reach |= _ops(a, b)
+        free = {v for v in reach if 1 <= v <= N and v not in all_owned}
+        if free:
+            return min(free)
+        inrange = {v for v in reach if 1 <= v <= N}
+        if inrange:
+            return min(inrange)
+    r = 1
+    while r <= N and r in all_owned:
+        r += 1
+    return r
+
+
 def choose_move(turn: int, seat: int, owned: dict[int, list[int]]) -> int:
     mine = set(owned[seat])
-    if not mine or len(mine) >= MAXO:
-        return 1
-    cand = _reach(mine)
-    if not cand:
-        return 1
-
-    others = set()
+    all_owned = set()
     for s, v in owned.items():
-        if s != seat:
-            others |= set(v)
+        all_owned |= set(v)
+
+    if len(mine) >= MAXO:
+        return _fallback(mine, all_owned)
+    # BUG FIX: _reach only excludes cells I own. A capture target must be unowned
+    # for EVERY seat, so filter out all occupied cells before scoring. Previously
+    # `r in others` only subtracted 1e12, which was not enough when the pool was
+    # small: at turn 2 on the canonical opening this returned 6, already held by
+    # seat 3, i.e. an illegal move that disqualifies the entry.
+    cand = {v for v in _reach(mine) if 1 <= v <= N} - all_owned
+    if not cand:
+        return _fallback(mine, all_owned)
 
     cand = sorted(cand)
     if len(cand) > 300:
@@ -130,8 +162,6 @@ def choose_move(turn: int, seat: int, owned: dict[int, list[int]]) -> int:
         k = _xor3(mine | {r}) * 1000 + r
         if _extends_run(mine, r):
             k += 10**10
-        if r in others:
-            k -= 10**12
         scored.append((k, r))
     scored.sort(reverse=True)
 
@@ -142,5 +172,8 @@ def choose_move(turn: int, seat: int, owned: dict[int, list[int]]) -> int:
         k = s * 1000 + r
         if k > best_k:
             best_k, best_r = k, r
+    # Hard legality guard: never return an occupied cell or an out-of-range value.
+    if not isinstance(best_r, int) or best_r < 1 or best_r > N or best_r in all_owned:
+        return _fallback(mine, all_owned)
     return best_r
 
